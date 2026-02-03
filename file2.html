@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>SVG Drawing Tool</title>
+  <style>
+    * { box-sizing: border-box; font-family: Arial, sans-serif; }
+    body { margin: 0; background: #f3f4f6; }
+
+    .app {
+      width: 96vw;
+      max-width: 1100px;
+      margin: 2vh auto;
+      padding: 1.5vh 1.5vw;
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+      background: white;
+      padding: 12px;
+      border-radius: 12px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.08);
+      margin-bottom: 12px;
+    }
+
+    label { font-size: 14px; color: #111827; display: flex; gap: 8px; align-items: center; }
+    select, input[type="color"], input[type="range"], button {
+      padding: 8px 10px;
+      border: 1px solid #d1d5db;
+      border-radius: 10px;
+      background: #fff;
+      cursor: pointer;
+    }
+    input[type="range"] { padding: 0; cursor: pointer; }
+    button { border: none; background: #111827; color: white; }
+    button.secondary { background: #374151; }
+    button.danger { background: #b91c1c; }
+
+    .wrap {
+      background: white;
+      border-radius: 12px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.08);
+      padding: 10px;
+    }
+
+    /* Responsive canvas: viewport units */
+    #svgCanvas {
+      width: 100%;
+      height: 70vh;
+      min-height: 320px;
+      border-radius: 10px;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      touch-action: none; /* helps on touch devices */
+    }
+
+    .hint { margin-top: 8px; color: #4b5563; font-size: 13px; }
+    .hint code { background: #f3f4f6; padding: 2px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="toolbar">
+      <label>
+        Tool:
+        <select id="tool">
+          <option value="freehand">Freehand</option>
+          <option value="line">Line</option>
+          <option value="rect">Rectangle</option>
+          <option value="circle">Circle</option>
+        </select>
+      </label>
+
+      <label>
+        Color:
+        <input type="color" id="color" value="#111827" />
+      </label>
+
+      <label>
+        Stroke:
+        <input type="range" id="stroke" min="1" max="16" value="3" />
+        <span id="strokeVal">3</span>
+      </label>
+
+      <button id="undo" class="secondary">Undo</button>
+      <button id="clear" class="danger">Clear</button>
+    </div>
+
+    <div class="wrap">
+      <!-- viewBox makes drawing coordinate system stable across screen sizes -->
+      <svg id="svgCanvas" viewBox="0 0 1000 600"></svg>
+      <div class="hint">
+        Tips: Hold mouse and drag to draw. Undo removes the last shape.
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const svg = document.getElementById("svgCanvas");
+    const toolEl = document.getElementById("tool");
+    const colorEl = document.getElementById("color");
+    const strokeEl = document.getElementById("stroke");
+    const strokeValEl = document.getElementById("strokeVal");
+    const undoBtn = document.getElementById("undo");
+    const clearBtn = document.getElementById("clear");
+
+    strokeEl.addEventListener("input", () => strokeValEl.textContent = strokeEl.value);
+
+    // Keep a history of created SVG elements for Undo
+    const history = [];
+
+    let drawing = false;
+    let start = { x: 0, y: 0 };
+    let currentEl = null;     // element being drawn
+    let currentPath = "";     // for freehand path
+
+    function svgPoint(evt) {
+      // Convert screen coords -> SVG coords
+      const pt = svg.createSVGPoint();
+      pt.x = evt.clientX;
+      pt.y = evt.clientY;
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return { x: 0, y: 0 };
+      const transformed = pt.matrixTransform(ctm.inverse());
+      return { x: transformed.x, y: transformed.y };
+    }
+
+    function createBaseStyle(el) {
+      el.setAttribute("fill", "none");
+      el.setAttribute("stroke", colorEl.value);
+      el.setAttribute("stroke-width", strokeEl.value);
+      el.setAttribute("stroke-linecap", "round");
+      el.setAttribute("stroke-linejoin", "round");
+      return el;
+    }
+
+    function onDown(evt) {
+      drawing = true;
+      const p = svgPoint(evt);
+      start = p;
+
+      const tool = toolEl.value;
+
+      if (tool === "freehand") {
+        currentEl = createBaseStyle(document.createElementNS("http://www.w3.org/2000/svg", "path"));
+        currentPath = `M ${p.x} ${p.y}`;
+        currentEl.setAttribute("d", currentPath);
+        svg.appendChild(currentEl);
+      } else if (tool === "line") {
+        currentEl = createBaseStyle(document.createElementNS("http://www.w3.org/2000/svg", "line"));
+        currentEl.setAttribute("x1", p.x);
+        currentEl.setAttribute("y1", p.y);
+        currentEl.setAttribute("x2", p.x);
+        currentEl.setAttribute("y2", p.y);
+        svg.appendChild(currentEl);
+      } else if (tool === "rect") {
+        currentEl = createBaseStyle(document.createElementNS("http://www.w3.org/2000/svg", "rect"));
+        currentEl.setAttribute("x", p.x);
+        currentEl.setAttribute("y", p.y);
+        currentEl.setAttribute("width", 0);
+        currentEl.setAttribute("height", 0);
+        svg.appendChild(currentEl);
+      } else if (tool === "circle") {
+        currentEl = createBaseStyle(document.createElementNS("http://www.w3.org/2000/svg", "circle"));
+        currentEl.setAttribute("cx", p.x);
+        currentEl.setAttribute("cy", p.y);
+        currentEl.setAttribute("r", 0);
+        svg.appendChild(currentEl);
+      }
+    }
+
+    function onMove(evt) {
+      if (!drawing || !currentEl) return;
+      const p = svgPoint(evt);
+      const tool = toolEl.value;
+
+      if (tool === "freehand") {
+        currentPath += ` L ${p.x} ${p.y}`;
+        currentEl.setAttribute("d", currentPath);
+      } else if (tool === "line") {
+        currentEl.setAttribute("x2", p.x);
+        currentEl.setAttribute("y2", p.y);
+      } else if (tool === "rect") {
+        // rectangle must support drag in any direction
+        const x = Math.min(start.x, p.x);
+        const y = Math.min(start.y, p.y);
+        const w = Math.abs(p.x - start.x);
+        const h = Math.abs(p.y - start.y);
+        currentEl.setAttribute("x", x);
+        currentEl.setAttribute("y", y);
+        currentEl.setAttribute("width", w);
+        currentEl.setAttribute("height", h);
+      } else if (tool === "circle") {
+        // radius as distance from start point
+        const dx = p.x - start.x;
+        const dy = p.y - start.y;
+        const r = Math.sqrt(dx*dx + dy*dy);
+        currentEl.setAttribute("r", r);
+      }
+    }
+
+    function onUp() {
+      if (!drawing) return;
+      drawing = false;
+
+      if (currentEl) {
+        // If it’s a zero-size shape, remove it (tiny clicks)
+        const tool = toolEl.value;
+        const removeTiny = (tool === "rect" && +currentEl.getAttribute("width") === 0 && +currentEl.getAttribute("height") === 0)
+                        || (tool === "circle" && +currentEl.getAttribute("r") === 0);
+
+        if (removeTiny) {
+          currentEl.remove();
+        } else {
+          history.push(currentEl);
+        }
+      }
+
+      currentEl = null;
+      currentPath = "";
+    }
+
+    // Mouse events
+    svg.addEventListener("mousedown", onDown);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+
+    // Optional: basic touch support
+    svg.addEventListener("touchstart", (e) => { e.preventDefault(); onDown(e.touches[0]); }, { passive: false });
+    window.addEventListener("touchmove", (e) => { if (!drawing) return; e.preventDefault(); onMove(e.touches[0]); }, { passive: false });
+    window.addEventListener("touchend", () => onUp());
+
+    // Undo / Clear
+    undoBtn.addEventListener("click", () => {
+      const last = history.pop();
+      if (last) last.remove();
+    });
+
+    clearBtn.addEventListener("click", () => {
+      svg.innerHTML = "";
+      history.length = 0;
+    });
+  </script>
+</body>
+</html>
